@@ -20,7 +20,7 @@ URL = "https://datafeed.dukascopy.com/datafeed/{sym}/{y}/{m:02d}/{d:02d}/BID_can
 ERRORS = {}
 
 
-def fetch_day(sym, day, retries=3):
+def fetch_day(sym, day, retries=6):
     url = URL.format(sym=sym, y=day.year, m=day.month - 1, d=day.day)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (research script)"})
     for k in range(retries):
@@ -37,7 +37,7 @@ def fetch_day(sym, day, retries=3):
             ERRORS[msg] = ERRORS.get(msg, 0) + 1
             if "404" in msg:
                 return None
-            time.sleep(1 + k)
+            time.sleep(2 + 2 * k)
     return None
 
 
