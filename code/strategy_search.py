@@ -11,6 +11,7 @@
 輸出 results/search_summary.csv、results/search_yearly.csv、results/search_mc.json
 """
 import itertools
+import re
 import json
 import os
 
@@ -119,6 +120,66 @@ def noise_boundary(P, m, mult=1.0, every=6, stop="vwap"):
             low_mark = min(low_mark, pnl + adverse * m["pv"] * n - m["comm"] * n)
             ex = C[d, -1] - pos * slip
             pnl += (ex - entry) * pos * m["pv"] * n - m["comm"] * n
+        out[d] = pnl / RISK
+        worst[d] = min(low_mark, pnl) / RISK
+        ntr[d] = trades
+    return out, ntr, worst
+
+
+def noise_boundary_hs(P, m, mult=1.0, every=6, stop="bound", hs=None):
+    """同 noise_boundary,但多一張「保護停損單」:進場後在 進場價 ∓ hs × 1R 的價距 掛停損(盤中隨時觸發)。
+    hs=None 時結果應與 noise_boundary 完全相同(用來驗證)。"""
+    O, C, Op, prevC, sig, twap = P["O"], P["C"], P["Op"], P["prevC"], P["sigma"], P["twap"]
+    H, L = P["H"], P["L"]
+    nd, nb = C.shape
+    slip = m["tick"]
+    out = np.full(nd, np.nan)
+    worst = np.full(nd, np.nan)
+    ntr = np.zeros(nd, dtype=int)
+    is_check = np.zeros(nb, dtype=bool)
+    is_check[list(range(every - 1, nb - 1, every))] = True
+    for d in range(nd):
+        if not np.isfinite(prevC[d]) or not np.all(np.isfinite(sig[d])):
+            continue
+        n = contracts(O[d], P["day_move"][d], m)
+        if n == 0:
+            continue
+        rdist = O[d] * P["day_move"][d]
+        ub = max(O[d], prevC[d]) * (1 + mult * sig[d])
+        lb = min(O[d], prevC[d]) * (1 - mult * sig[d])
+        pos, entry, pnl, trades, low_mark, sp = 0, 0.0, 0.0, 0, 0.0, None
+        for j in range(nb):
+            if pos:
+                if sp is not None and ((pos == 1 and L[d, j] <= sp) or (pos == -1 and H[d, j] >= sp)):
+                    ex = (min(Op[d, j], sp) - slip) if pos == 1 else (max(Op[d, j], sp) + slip)
+                    pnl += (ex - entry) * pos * m["pv"] * n - m["comm"] * n
+                    low_mark = min(low_mark, pnl)
+                    pos, sp = 0, None
+                else:
+                    adverse = (L[d, j] - entry) if pos == 1 else (entry - H[d, j])
+                    low_mark = min(low_mark, pnl + adverse * m["pv"] * n - m["comm"] * n)
+            if not is_check[j]:
+                continue
+            px = C[d, j]
+            if pos == 1:
+                sl = max(ub[j], twap[d, j]) if stop == "vwap" else ub[j]
+                if px < sl:
+                    pnl += (Op[d, j + 1] - slip - entry) * m["pv"] * n - m["comm"] * n
+                    pos, sp = 0, None
+            elif pos == -1:
+                sl = min(lb[j], twap[d, j]) if stop == "vwap" else lb[j]
+                if px > sl:
+                    pnl += (entry - Op[d, j + 1] - slip) * m["pv"] * n - m["comm"] * n
+                    pos, sp = 0, None
+            if pos == 0:
+                if px > ub[j]:
+                    pos, entry, trades = 1, Op[d, j + 1] + slip, trades + 1
+                elif px < lb[j]:
+                    pos, entry, trades = -1, Op[d, j + 1] - slip, trades + 1
+                if pos and hs is not None:
+                    sp = entry - pos * hs * rdist
+        if pos:
+            pnl += (C[d, -1] - pos * slip - entry) * pos * m["pv"] * n - m["comm"] * n
         out[d] = pnl / RISK
         worst[d] = min(low_mark, pnl) / RISK
         ntr[d] = trades
@@ -257,10 +318,9 @@ def main():
         configs = []
         for mult, every, stop in itertools.product([1.0, 1.5], [6, 12], ["vwap", "bound"]):
             configs.append((f"NB m{mult} {every * 5}min {stop}", lambda P, m, a=(mult, every, stop): noise_boundary(P, m, *a)))
-        k_of = lambda hhmm: ((int(hhmm[:2]) * 60 + int(hhmm[3:])) - (int(m["start"][:2]) * 60 + int(m["start"][3:]))) // 5 - 1
-        for mult, ee, stop in itertools.product([1.0], ["11:00", "12:00", "13:00"], ["ref", "opp", "half"]):
-            configs.append((f"NBS m{mult} until{ee} stop-{stop}",
-                            lambda P, m, a=(mult, k_of(ee), stop): noise_boundary_simple(P, m, *a)))
+        for hs in [1.5, 2.0, 2.5]:
+            configs.append((f"NB m1.0 30min bound hs{hs}",
+                            lambda P, m, a=hs: noise_boundary_hs(P, m, 1.0, 6, "bound", a)))
         configs.append(("LH30 all", lambda P, m: last_half_hour(P, m, False)))
         configs.append(("LH30 confirm", lambda P, m: last_half_hour(P, m, True)))
         for label, fn in configs:
@@ -285,9 +345,13 @@ def main():
 
     # 每個市場挑「前 70% 最好」的設定,看它在後 30% 與 Topstep 模擬的表現(不是挑後段最好的,避免作弊)
     mc = {}
-    for name in res["market"].unique():
-        sub = res[res["market"] == name].sort_values("is_R_per_day", ascending=False)
-        best = sub.iloc[0]["strategy"]
+    targets = [(nm, res[res["market"] == nm].sort_values("is_R_per_day", ascending=False).iloc[0]["strategy"])
+               for nm in res["market"].unique()]
+    for item in filter(None, os.environ.get("FORCE_MC", "").split(";")):
+        nm, st = item.split("|")
+        if (nm, st) in keep and (nm, st) not in targets:
+            targets.append((nm, st))
+    for name, best in targets:
         Rk, dk, Wk = keep[(name, best)]
         cut = dk[int(len(dk) * 0.7)]
         oosR, oosW = Rk[dk >= cut], Wk[dk >= cut]
@@ -307,11 +371,11 @@ def main():
                 out[f"{lbl}_risk{rc}_{rx}"] = r
                 scan_rows.append(dict(market=name, strategy=best, sample=lbl, risk_combine=rc, risk_xfa=rx, **r))
         sr = pd.DataFrame(scan_rows)
-        sr.to_csv(os.path.join(bo.RESULTS, f"search_risk_scan_{name}.csv"), index=False)
+        sr.to_csv(os.path.join(bo.RESULTS, f"search_risk_scan_{name}_{re.sub(r'[^A-Za-z0-9.]+', '_', best)}.csv"), index=False)
         print(sr[["sample", "risk_combine", "risk_xfa", "combine_pass", "combine_fail", "combine_timeout",
                   "combine_days_median", "xfa_any_payout", "xfa_blown_before_payout",
                   "end_to_end_payout_prob_single_try"]].to_string())
-        mc[name] = out
+        mc[f"{name}|{best}"] = out
         print(name, best, json.dumps({k: (v.get("combine_pass"), v.get("xfa_any_payout"), v.get("end_to_end_payout_prob_single_try"))
                                       if isinstance(v, dict) else v for k, v in out.items()}, ensure_ascii=False))
     with open(os.path.join(bo.RESULTS, "search_mc.json"), "w") as f:

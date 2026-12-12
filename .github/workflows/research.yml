@@ -52,7 +52,7 @@ jobs:
             python backtest_sweep.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_sweep.txt
             python extra_research.py --csv ../data/NDX_5m.csv 2>&1 | tee ../results/log_extra.txt
           fi
-          if [ -f strategy_search.py ]; then python strategy_search.py 2>&1 | tee ../results/log_search.txt; fi
+          if [ -f strategy_search.py ]; then FORCE_MC="NQ|NB m1.0 30min bound;NQ|NB m1.0 30min bound hs1.5;NQ|NB m1.0 30min bound hs2.0;NQ|NB m1.0 30min bound hs2.5" python strategy_search.py 2>&1 | tee ../results/log_search.txt; fi
           exit 0
       - name: Push results branch
         if: always()
