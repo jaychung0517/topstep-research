@@ -2,6 +2,13 @@ name: download-data
 # 只在需要重新下載資料時手動執行。日常回測用 research.yml。
 on:
   workflow_dispatch:
+    inputs:
+      symbol:
+        description: 'Dukascopy 代號'
+        default: 'USATECHIDXUSD'
+      prefix:
+        description: '檔名前綴'
+        default: 'ndx'
 
 permissions:
   contents: read
@@ -27,7 +34,7 @@ jobs:
         id: cache
         with:
           path: data
-          key: ndx-m5-${{ matrix.part }}-v3
+          key: ${{ inputs.prefix }}-m5-${{ matrix.part }}-v3
       - uses: actions/setup-python@v5
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -38,11 +45,11 @@ jobs:
           python -m pip install pandas numpy
           P="${{ matrix.part }}"
           mkdir -p data
-          python code/dukascopy_download.py --symbol USATECHIDXUSD --start "${P%_*}" --end "${P#*_}" \
-            --workers 4 --out "data/NDX_5m_${P}.csv"
+          python code/dukascopy_download.py --symbol ${{ inputs.symbol }} --start "${P%_*}" --end "${P#*_}" \
+            --workers 4 --out "data/${{ inputs.prefix }}_5m_${P}.csv"
       - uses: actions/upload-artifact@v4
         with:
-          name: ndx-${{ matrix.part }}
+          name: ${{ inputs.prefix }}-${{ matrix.part }}
           path: data/
           retention-days: 3
 
@@ -57,14 +64,14 @@ jobs:
       - run: python -m pip install pandas
       - uses: actions/download-artifact@v4
         with:
-          pattern: ndx-*
+          pattern: ${{ inputs.prefix }}-*
           path: parts
           merge-multiple: true
       - name: Merge parts
         run: |
           mkdir -p data
-          python -c "import glob,pandas as pd; fs=sorted(glob.glob('parts/**/*.csv',recursive=True)); print(len(fs),'parts'); d=pd.concat([pd.read_csv(f) for f in fs]).drop_duplicates('time').sort_values('time'); assert d.time.min()>10**9, 'bad time unit'; d.to_csv('data/NDX_5m.csv',index=False); print(len(d),'bars', pd.to_datetime(d.time.min(),unit='s'), pd.to_datetime(d.time.max(),unit='s'))"
+          python -c "import glob,pandas as pd; fs=sorted(glob.glob('parts/**/*.csv',recursive=True)); print(len(fs),'parts'); d=pd.concat([pd.read_csv(f) for f in fs]).drop_duplicates('time').sort_values('time'); assert d.time.min()>10**9, 'bad time unit'; d.to_csv('data/${{ inputs.prefix }}_5m.csv',index=False); print(len(d),'bars', pd.to_datetime(d.time.min(),unit='s'), pd.to_datetime(d.time.max(),unit='s'))"
       - uses: actions/cache/save@v4
         with:
-          path: data/NDX_5m.csv
-          key: ndx-m5-merged-v3-${{ github.run_id }}
+          path: data/${{ inputs.prefix }}_5m.csv
+          key: ${{ inputs.prefix }}-m5-merged-v3-${{ github.run_id }}

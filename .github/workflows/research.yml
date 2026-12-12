@@ -31,6 +31,16 @@ jobs:
           key: ndx-m5-merged-v3-none
           restore-keys: ndx-m5-merged-v3-
           fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/spx_5m.csv
+          key: spx-m5-merged-v3-none
+          restore-keys: spx-m5-merged-v3-
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/gold_5m.csv
+          key: gold-m5-merged-v3-none
+          restore-keys: gold-m5-merged-v3-
       - name: Run research
         working-directory: code
         run: |
@@ -43,6 +53,7 @@ jobs:
           python backtest_orb.py --csv ../data/NQF_5m.csv --symbol MNQ --tag NQF60d 2>&1 | tee -a ../results/log_nqf.txt
           python backtest_sweep.py --csv ../data/NQF_5m.csv --symbol MNQ --tag NQF60d 2>&1 | tee -a ../results/log_nqf.txt
           if [ -f extra_research.py ]; then python extra_research.py --csv ../data/NDX_5m.csv 2>&1 | tee ../results/log_extra.txt; fi
+          if [ -f strategy_search.py ]; then python strategy_search.py 2>&1 | tee ../results/log_search.txt; fi
           exit 0
       - name: Push results branch
         if: always()
@@ -53,7 +64,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout --orphan results-out
-          git rm -rq --cached .
+          git rm -rqf --cached . > /dev/null
           git clean -fdxq -e data
           cp -r /tmp/results ./results
           echo "source commit ${GITHUB_SHA}, run ${GITHUB_RUN_ID}" > results/SOURCE.txt

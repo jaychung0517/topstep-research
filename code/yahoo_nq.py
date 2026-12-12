@@ -1,5 +1,6 @@
 """從 Yahoo 抓 NQ=F 期貨近 60 天 5 分 K,用來和指數 CFD 的回測對照(只能在 GitHub Actions 上跑)。"""
 import sys
+import pandas as pd
 import yfinance as yf
 out = sys.argv[1]
 df = yf.download("NQ=F", period="60d", interval="5m", progress=False, auto_adjust=False)

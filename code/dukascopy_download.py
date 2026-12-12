@@ -47,6 +47,7 @@ def main():
     ap.add_argument("--start", default="2019-01-01")
     ap.add_argument("--end", default=str(date.today()))
     ap.add_argument("--out", required=True)
+    ap.add_argument("--scale", type=float, default=1000.0, help="Dukascopy 整數價格要除的倍數,指數與黃金都是 1000")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
     d, end = date.fromisoformat(a.start), date.fromisoformat(a.end)
@@ -76,8 +77,7 @@ def main():
                 base = pd.Timestamp(d, tz="UTC")
                 t = base + pd.to_timedelta(rec[:, 0], unit="s")
                 px = rec[:, 1:5]
-                scale = 10 ** round(np.log10(np.median(px) / 15000)) if np.median(px) > 0 else 1
-                px = px / scale
+                px = px / a.scale
                 # 欄位順序是 open, close, low, high;用 max/min 再保險一次
                 o, c = px[:, 0], px[:, 1]
                 h, l = px.max(axis=1), px.min(axis=1)
