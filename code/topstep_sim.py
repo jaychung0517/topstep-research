@@ -85,14 +85,26 @@ class ParamSampler:
 
 
 class BootstrapSampler:
-    """拔靴法:從真實每日 R 序列(含不出手的 0)抽樣。"""
+    """拔靴法:從真實每日 R 序列(含不出手的 0)抽樣。
+    若再給 intraday_worst_R(當天盤中最差的未實現 R),模擬時會用它檢查即時 MLL。"""
 
-    def __init__(self, daily_R, seed=None):
+    def __init__(self, daily_R, seed=None, intraday_worst_R=None):
         self.data = np.asarray(daily_R, dtype=float)
+        self.worst = None if intraday_worst_R is None else np.minimum(np.asarray(intraday_worst_R, dtype=float), self.data)
         self.rng = np.random.default_rng(seed)
 
     def draw(self, n):
-        return self.rng.choice(self.data, size=n, replace=True)
+        i = self.rng.integers(0, len(self.data), size=n)
+        if self.worst is None:
+            return self.data[i]
+        return np.column_stack([self.data[i], self.worst[i]])
+
+
+def _split(r):
+    """每日抽樣結果:收盤 R、盤中最差 R。"""
+    if np.ndim(r) == 0:
+        return float(r), min(float(r), 0.0)
+    return float(r[0]), min(float(r[1]), float(r[0]), 0.0)
 
 
 # ---------------------------------------------------------------- 單次模擬
@@ -115,9 +127,11 @@ def run_combine(sampler, rules: CombineRules, pol: Policy):
         risk = min(risk, room / pol.tail_R)
         if risk < pol.min_risk:
             return dict(result="stuck", days=days, bal=bal)
-        r = rs[d]
+        r, worst = _split(rs[d])
         pnl = r * risk
         days += 1
+        if bal + worst * risk <= floor:
+            return dict(result="fail", days=days, bal=floor)
         bal += pnl
         if bal <= floor:
             return dict(result="fail", days=days, bal=bal)
@@ -144,8 +158,10 @@ def run_xfa(sampler, rules: XFARules, pol: Policy):
         risk = min(pol.risk_xfa, room / pol.tail_R)
         if risk < pol.min_risk:
             return dict(result="stuck", days=d, payouts=payouts, first=first_payout_day)
-        r = rs[d]
+        r, worst = _split(rs[d])
         pnl = r * risk
+        if bal + worst * risk <= floor:
+            return dict(result="blown", days=d + 1, payouts=payouts, first=first_payout_day)
         bal += pnl
         since_last += pnl
         if bal <= floor:

@@ -76,8 +76,10 @@ def noise_boundary(P, m, mult=1.0, every=6, stop="vwap"):
     nd, nb = C.shape
     slip = m["tick"]
     out = np.full(nd, np.nan)
+    worst = np.full(nd, np.nan)
     ntr = np.zeros(nd, dtype=int)
     checks = list(range(every - 1, nb - 1, every))
+    H, L = P["H"], P["L"]
     for d in range(nd):
         if not np.isfinite(prevC[d]) or not np.all(np.isfinite(sig[d])):
             continue
@@ -87,7 +89,12 @@ def noise_boundary(P, m, mult=1.0, every=6, stop="vwap"):
         ub = max(O[d], prevC[d]) * (1 + mult * sig[d])
         lb = min(O[d], prevC[d]) * (1 - mult * sig[d])
         pos, entry, pnl, trades = 0, 0.0, 0.0, 0
+        low_mark, kin = 0.0, 0
         for k in checks:
+            if pos:  # 持倉期間每根 K 的最差未實現損益(停損要等到下一個檢查點才執行)
+                adverse = (L[d, kin:k + 1].min() - entry) if pos == 1 else (entry - H[d, kin:k + 1].max())
+                low_mark = min(low_mark, pnl + adverse * m["pv"] * n - m["comm"] * n)
+                kin = k + 1
             px = C[d, k]
             if pos == 1:
                 sl = max(ub[k], twap[d, k]) if stop == "vwap" else ub[k]
@@ -103,15 +110,18 @@ def noise_boundary(P, m, mult=1.0, every=6, stop="vwap"):
                     pos = 0
             if pos == 0:
                 if px > ub[k]:
-                    pos, entry, trades = 1, Op[d, k + 1] + slip, trades + 1
+                    pos, entry, trades, kin = 1, Op[d, k + 1] + slip, trades + 1, k + 1
                 elif px < lb[k]:
-                    pos, entry, trades = -1, Op[d, k + 1] - slip, trades + 1
+                    pos, entry, trades, kin = -1, Op[d, k + 1] - slip, trades + 1, k + 1
         if pos:
+            adverse = (L[d, kin:].min() - entry) if pos == 1 else (entry - H[d, kin:].max())
+            low_mark = min(low_mark, pnl + adverse * m["pv"] * n - m["comm"] * n)
             ex = C[d, -1] - pos * slip
             pnl += (ex - entry) * pos * m["pv"] * n - m["comm"] * n
         out[d] = pnl / RISK
+        worst[d] = min(low_mark, pnl) / RISK
         ntr[d] = trades
-    return out, ntr
+    return out, ntr, worst
 
 
 def last_half_hour(P, m, confirm=False):
@@ -119,7 +129,9 @@ def last_half_hour(P, m, confirm=False):
     nd, nb = C.shape
     slip = m["tick"]
     out = np.full(nd, np.nan)
+    worst = np.full(nd, np.nan)
     ntr = np.zeros(nd, dtype=int)
+    H, L = P["H"], P["L"]
     k_first, k_in = 5, nb - 6          # 第一個半小時結束那根;最後半小時第一根
     for d in range(nd):
         if not np.isfinite(prevC[d]):
@@ -133,17 +145,20 @@ def last_half_hour(P, m, confirm=False):
             r_prev = C[d, k_in - 1] / C[d, k_in - 7] - 1
             if np.sign(r_prev) != side:
                 out[d] = 0.0
+                worst[d] = 0.0
                 continue
         entry = Op[d, k_in] + side * slip
         ex = C[d, -1] - side * slip
         out[d] = ((ex - entry) * side * m["pv"] * n - m["comm"] * n) / RISK
+        adverse = (L[d, k_in:].min() - entry) if side == 1 else (entry - H[d, k_in:].max())
+        worst[d] = min(out[d], (adverse * m["pv"] * n - m["comm"] * n) / RISK)
         ntr[d] = 1
-    return out, ntr
+    return out, ntr, worst
 
 
-def summarize(R, ntr, days, cut):
+def summarize(R, ntr, days, cut, W):
     ok = np.isfinite(R)
-    R, ntr, days = R[ok], ntr[ok], days[ok]
+    R, ntr, days, W = R[ok], ntr[ok], days[ok], W[ok]
     ins, oos = days < cut, days >= cut
 
     def s(mask):
@@ -155,8 +170,9 @@ def summarize(R, ntr, days, cut):
         return dict(days=int(len(r)), trades=int(ntr[mask].sum()), R_per_day=round(float(r.mean()), 4),
                     sharpe=round(float(r.mean() / r.std() * np.sqrt(252)) if r.std() > 0 else 0.0, 2),
                     win_days=round(float((r > 0).mean()), 3), max_dd_usd=round(dd, 0),
-                    worst_day_R=round(float(r.min()), 2), best_day_R=round(float(r.max()), 2))
-    return s(ins), s(oos), s(np.ones(len(R), bool)), R, days
+                    worst_day_R=round(float(r.min()), 2), best_day_R=round(float(r.max()), 2),
+                    worst_intraday_R=round(float(W[mask].min()), 2))
+    return s(ins), s(oos), s(np.ones(len(R), bool)), R, days, W
 
 
 def main():
@@ -179,15 +195,16 @@ def main():
         configs.append(("LH30 all", lambda P, m: last_half_hour(P, m, False)))
         configs.append(("LH30 confirm", lambda P, m: last_half_hour(P, m, True)))
         for label, fn in configs:
-            R, ntr = fn(P, m)
-            si, so, sa, Rk, dk = summarize(R, ntr, days, cut)
+            R, ntr, W = fn(P, m)
+            si, so, sa, Rk, dk, Wk = summarize(R, ntr, days, cut, W)
             rows.append(dict(market=name, strategy=label, **{f"is_{k}": v for k, v in si.items()},
                              **{f"oos_{k}": v for k, v in so.items()}, **{f"all_{k}": v for k, v in sa.items()}))
-            keep[(name, label)] = (Rk, dk)
+            keep[(name, label)] = (Rk, dk, Wk)
             yr = pd.Series(Rk, index=pd.to_datetime(dk)).groupby(lambda t: t.year).mean().round(3)
             yearly.append(dict(market=name, strategy=label, **{str(k): v for k, v in yr.items()}))
     res = pd.DataFrame(rows)
-    pd.DataFrame({f"{k[0]}|{k[1]}": pd.Series(v[0], index=pd.to_datetime(v[1])) for k, v in keep.items()}).to_csv(
+    pd.DataFrame({**{f"{k[0]}|{k[1]}": pd.Series(v[0], index=pd.to_datetime(v[1])) for k, v in keep.items()},
+                  **{f"{k[0]}|{k[1]}|worst": pd.Series(v[2], index=pd.to_datetime(v[1])) for k, v in keep.items()}}).to_csv(
         os.path.join(bo.RESULTS, "search_daily_R.csv"))
     res.to_csv(os.path.join(bo.RESULTS, "search_summary.csv"), index=False)
     pd.DataFrame(yearly).to_csv(os.path.join(bo.RESULTS, "search_yearly.csv"), index=False)
@@ -202,19 +219,20 @@ def main():
     for name in res["market"].unique():
         sub = res[res["market"] == name].sort_values("is_R_per_day", ascending=False)
         best = sub.iloc[0]["strategy"]
-        Rk, dk = keep[(name, best)]
+        Rk, dk, Wk = keep[(name, best)]
         cut = dk[int(len(dk) * 0.7)]
-        oosR = Rk[dk >= cut]
+        oosR, oosW = Rk[dk >= cut], Wk[dk >= cut]
         out = {"strategy": best}
         out["daily_R_std"] = round(float(np.std(Rk)), 3)
         out["R_q005_q98"] = [round(float(np.quantile(Rk, 0.005)), 2), round(float(np.quantile(Rk, 0.98)), 2)]
+        out["intraday_worst_q005"] = round(float(np.quantile(Wk, 0.005)), 2)
         print(name, best, "每日 R 標準差", out["daily_R_std"], "0.5% 與 98% 分位", out["R_q005_q98"])
         scan_rows = []
-        for lbl, data in [("all", Rk), ("oos", oosR)]:
+        for lbl, data, wdata in [("all", Rk, Wk), ("oos", oosR, oosW)]:
             for rc, rx in itertools.product([300, 500, 750, 1000, 1500], [300, 500, 750]):
                 pol = ts.Policy(risk_combine=rc, risk_xfa=rx, target_R=max(1.0, float(np.quantile(Rk, 0.98))),
-                                tail_R=max(1.0, float(-np.quantile(Rk, 0.005))))
-                r = ts.monte_carlo(ts.BootstrapSampler(data, seed=3), n=2000, pol=pol)
+                                tail_R=max(1.0, float(-np.quantile(Wk, 0.005))))
+                r = ts.monte_carlo(ts.BootstrapSampler(data, seed=3, intraday_worst_R=wdata), n=2000, pol=pol)
                 r = {k: (None if v is None else round(float(v), 3)) for k, v in r.items()}
                 out[f"{lbl}_risk{rc}_{rx}"] = r
                 scan_rows.append(dict(market=name, strategy=best, sample=lbl, risk_combine=rc, risk_xfa=rx, **r))
