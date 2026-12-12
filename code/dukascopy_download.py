@@ -17,11 +17,15 @@ import pandas as pd
 URL = "https://datafeed.dukascopy.com/datafeed/{sym}/{y}/{m:02d}/{d:02d}/BID_candles_min_1.bi5"
 
 
-def fetch_day(sym, day, retries=4):
+ERRORS = {}
+
+
+def fetch_day(sym, day, retries=3):
     url = URL.format(sym=sym, y=day.year, m=day.month - 1, d=day.day)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (research script)"})
     for k in range(retries):
         try:
-            with urllib.request.urlopen(url, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=20) as r:
                 raw = r.read()
             if not raw:
                 return None
@@ -29,9 +33,11 @@ def fetch_day(sym, day, retries=4):
             rec = np.array(list(struct.iter_unpack(">IIIIIf", data)), dtype=float)
             return rec
         except Exception as e:  # 404 = 假日沒資料
-            if "404" in str(e):
+            msg = str(e)[:60]
+            ERRORS[msg] = ERRORS.get(msg, 0) + 1
+            if "404" in msg:
                 return None
-            time.sleep(2 * (k + 1))
+            time.sleep(1 + k)
     return None
 
 
@@ -41,6 +47,7 @@ def main():
     ap.add_argument("--start", default="2019-01-01")
     ap.add_argument("--end", default=str(date.today()))
     ap.add_argument("--out", required=True)
+    ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
     d, end = date.fromisoformat(a.start), date.fromisoformat(a.end)
     days = []
@@ -49,10 +56,19 @@ def main():
             days.append(d)
         d += timedelta(days=1)
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        recs = list(ex.map(lambda x: fetch_day(a.symbol, x), days))
+    # 先試 3 天,失敗就立刻停,不要空等
+    probe = [fetch_day(a.symbol, x) for x in days[-3:]]
+    print("試抓最後 3 天:", [None if r is None else len(r) for r in probe], "錯誤:", ERRORS, flush=True)
+    if all(r is None for r in probe):
+        raise SystemExit("Dukascopy 下載失敗,停止")
+    recs = []
+    with ThreadPoolExecutor(max_workers=a.workers) as ex:
+        for i in range(0, len(days), 100):
+            chunk = days[i:i + 100]
+            recs += list(ex.map(lambda x: fetch_day(a.symbol, x), chunk))
+            print(f"進度 {min(i + 100, len(days))}/{len(days)} 錯誤統計 {ERRORS}", flush=True)
     missing = sum(r is None for r in recs)
-    print("交易日", len(days), "沒資料(假日或下載失敗)", missing)
+    print("交易日", len(days), "沒資料(假日或下載失敗)", missing, flush=True)
     frames = []
     for d, rec in zip(days, recs):
         if True:
