@@ -1,0 +1,61 @@
+name: NQ ORB backtest for Topstep
+on:
+  push:
+    branches: [main]
+    paths: ['code/**', '.github/workflows/backtest.yml']
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'Start date'
+        default: '2019-01-01'
+      end:
+        description: 'End date'
+        default: '2026-12-11'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orb-backtest
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Download Nasdaq-100 CFD minute bars (Dukascopy public archive)
+        run: |
+          mkdir -p data results
+          python code/dukascopy_download.py --symbol USATECHIDXUSD \
+            --start "${{ github.event.inputs.start || '2019-01-01' }}" \
+            --end "${{ github.event.inputs.end || '2026-12-11' }}" --out data/NDX_5m.csv
+      - name: Backtest + Topstep Monte Carlo (main strategy)
+        working-directory: code
+        run: python run_pipeline.py --csv ../data/NDX_5m.csv --symbol MNQ --tag NDX
+      - name: Parameter scan with in-sample / out-of-sample split
+        working-directory: code
+        run: python backtest_orb.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX
+      - name: Cross-check on NQ futures (Yahoo, last 60 days)
+        continue-on-error: true
+        working-directory: code
+        run: |
+          python yahoo_nq.py ../data/NQF_5m.csv
+          python backtest_orb.py --csv ../data/NQF_5m.csv --symbol MNQ --tag NQF60d
+      - name: Compress data
+        if: always()
+        run: gzip -k data/*.csv || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: orb-results-${{ github.run_id }}
+          path: |
+            results/
+            data/*.gz
+          retention-days: 14

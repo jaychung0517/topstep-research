@@ -1,0 +1,102 @@
+//@version=6
+// Topstep 紐約開盤區間突破(ORB)— MNQ / MES 5 分 K
+// 規則與 Python 回測(code/backtest_orb.py)相同:
+//   OR = 09:30–09:45 ET;09:45–11:00 ET 第一根收盤突破 OR 高/低 → 下一根開盤進場;
+//   停損 OR 中點(或另一端);停利 2R;11:55 ET 仍未出場就平倉;一天最多一筆。
+//   口數 = 每筆風險金額 ÷(停損點數 × 每點價值 + 每口成本)。
+// 用法:圖表選 MNQ1! 或 MES1!(CME_MINI),5 分 K。
+//   警報:建立警報 → 條件選本策略 → 訊息欄填 {{strategy.order.alert_message}}
+// 注意:Pine 的停損、停利以「訊號 K 收盤價」計算;實際成交在下一根開盤,和 Python 版有小差異。
+strategy("Topstep NY ORB", overlay = true, initial_capital = 50000,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 0.61,
+     slippage = 1, max_bars_back = 500)
+
+tz        = "America/New_York"
+orMin     = input.int(15, "開盤區間(分鐘)", options = [5, 15, 30])
+entryEnd  = input.int(1100, "最晚進場時間 ET(HHMM)")
+exitHHMM  = input.int(1155, "強制平倉時間 ET(HHMM)")
+stopMode  = input.string("中點", "停損位置", options = ["中點", "另一端"])
+tgtR      = input.float(2.0, "停利 R 倍數", step = 0.5)
+useTrend  = input.bool(true, "EMA 趨勢過濾")
+emaLen    = input.int(21, "EMA 長度")
+maxOrAtr  = input.float(0.35, "OR 寬度上限(× 近14日日內波幅)", step = 0.05)
+riskUsd   = input.float(200, "每筆風險金額 USD")
+maxQty    = input.int(20, "口數上限")
+rtComm    = input.float(1.22, "每口來回手續費 USD")
+
+toMin(hhmm) => math.floor(hhmm / 100) * 60 + hhmm % 100
+mins      = hour(time, tz) * 60 + minute(time, tz)
+dom       = dayofmonth(time, tz)
+orStart   = 570
+orEnd     = orStart + orMin
+entryEndM = toMin(entryEnd)
+exitM     = toMin(exitHHMM)
+inRTH     = mins >= 570 and mins < 960
+startRTH  = inRTH and (not inRTH[1] or dom != dom[1])
+ema       = ta.ema(close, emaLen)
+
+var float orH = na
+var float orL = na
+var float dH  = na
+var float dL  = na
+var bool  traded = false
+var array<float> ranges = array.new<float>()
+
+if startRTH
+    if not na(dH)
+        array.push(ranges, dH - dL)
+        if array.size(ranges) > 14
+            array.shift(ranges)
+    orH := high
+    orL := low
+    dH  := high
+    dL  := low
+    traded := false
+else if inRTH
+    dH := math.max(dH, high)
+    dL := math.min(dL, low)
+    if mins < orEnd
+        orH := math.max(orH, high)
+        orL := math.min(orL, low)
+
+avgRange = array.size(ranges) >= 14 ? array.avg(ranges) : na
+width    = orH - orL
+widthOK  = not na(avgRange) and width <= maxOrAtr * avgRange
+window   = inRTH and mins >= orEnd and mins < entryEndM
+flat     = strategy.position_size == 0
+longSig  = window and flat and not traded and widthOK and close > orH and (not useTrend or close > ema)
+shortSig = window and flat and not traded and widthOK and close < orL and (not useTrend or close < ema)
+
+mid = (orH + orL) / 2
+pv  = syminfo.pointvalue
+fmt(x) => str.tostring(x, format.mintick)
+
+if longSig or shortSig
+    dir    = longSig ? 1 : -1
+    stopPx = stopMode == "中點" ? mid : (dir == 1 ? orL : orH)
+    riskPt = (close - stopPx) * dir
+    qty    = riskPt > 0 ? math.floor(riskUsd / (riskPt * pv + rtComm + syminfo.mintick * pv)) : 0
+    qty   := math.min(qty, maxQty)
+    if qty >= 1
+        tgtPx = close + dir * tgtR * riskPt
+        side  = dir == 1 ? "做多" : "做空"
+        msg   = syminfo.ticker + " " + side + " " + str.tostring(qty) + " 口|參考價 " + fmt(close) +
+                 "|停損 " + fmt(stopPx) + "|停利 " + fmt(tgtPx) + "|風險約 $" + str.tostring(math.round(qty * riskPt * pv))
+        if dir == 1
+            strategy.entry("ORB", strategy.long, qty = qty, alert_message = msg)
+        else
+            strategy.entry("ORB", strategy.short, qty = qty, alert_message = msg)
+        strategy.exit("出場", "ORB", stop = stopPx, limit = tgtPx,
+             alert_message = syminfo.ticker + " ORB 出場(停損或停利已成交)")
+        traded := true
+
+if strategy.position_size != 0 and inRTH and mins >= exitM
+    strategy.close_all(comment = "時間出場", alert_message = syminfo.ticker + " ORB 時間到,全部平倉")
+
+// 圖上標示
+plot(inRTH and mins >= orEnd ? orH : na, "OR 高", color.new(color.green, 0), 1, plot.style_linebr)
+plot(inRTH and mins >= orEnd ? orL : na, "OR 低", color.new(color.red, 0), 1, plot.style_linebr)
+plot(inRTH and mins >= orEnd ? mid : na, "OR 中點", color.new(color.gray, 30), 1, plot.style_linebr)
+plot(ema, "EMA", color.new(color.orange, 0))
+bgcolor(window ? color.new(color.blue, 92) : na, title = "可進場時段")
