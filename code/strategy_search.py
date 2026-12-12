@@ -6,7 +6,7 @@
 2. 最後半小時動能 (Gao, Han, Li, Zhou 2018):
    開盤後第一個半小時(含跳空)的方向,決定最後半小時做多或做空。
 
-部位大小:每天用過去 14 天「開盤到收盤平均幅度」換算口數,讓一個平均日波動約等於 1R(預設 $200)。
+部位大小:每天用過去 14 天「開盤到收盤平均幅度」換算口數(研究時允許小數口),讓一個平均日波動約等於 1R(預設 $200)。
 所有結果扣手續費與每邊 1 tick 滑價。前 70% 天數選參數、後 30% 驗證。
 輸出 results/search_summary.csv、results/search_yearly.csv、results/search_mc.json
 """
@@ -64,10 +64,11 @@ def prepare(mats):
 
 
 def contracts(O, day_move, m):
+    """用小數口數計算(研究用),讓每一天都按同樣的波動風險入場;實盤時口數 = 風險金額換算後取整,
+    風險金額開到 $500 以上時,取整造成的誤差就不大。"""
     if not np.isfinite(day_move) or day_move <= 0:
         return 0
-    n = int(RISK // (O * day_move * m["pv"]))
-    return max(0, min(n, MAX_CONTRACTS))
+    return RISK / (O * day_move * m["pv"])
 
 
 def noise_boundary(P, m, mult=1.0, every=6, stop="vwap"):
@@ -228,10 +229,11 @@ def main():
         out["intraday_worst_q005"] = round(float(np.quantile(Wk, 0.005)), 2)
         print(name, best, "每日 R 標準差", out["daily_R_std"], "0.5% 與 98% 分位", out["R_q005_q98"])
         scan_rows = []
-        for lbl, data, wdata in [("all", Rk, Wk), ("oos", oosR, oosW)]:
+        mu = float(np.mean(Rk))
+        for lbl, data, wdata in [("all", Rk, Wk), ("oos", oosR, oosW), ("zero_edge", Rk - mu, Wk - mu)]:
             for rc, rx in itertools.product([300, 500, 750, 1000, 1500], [300, 500, 750]):
                 pol = ts.Policy(risk_combine=rc, risk_xfa=rx, target_R=max(1.0, float(np.quantile(Rk, 0.98))),
-                                tail_R=max(1.0, float(-np.quantile(Wk, 0.005))))
+                                tail_R=max(1.0, float(-np.quantile(Wk, 0.005))), max_days_combine=90)
                 r = ts.monte_carlo(ts.BootstrapSampler(data, seed=3, intraday_worst_R=wdata), n=2000, pol=pol)
                 r = {k: (None if v is None else round(float(v), 3)) for k, v in r.items()}
                 out[f"{lbl}_risk{rc}_{rx}"] = r
