@@ -187,6 +187,8 @@ def main():
             yr = pd.Series(Rk, index=pd.to_datetime(dk)).groupby(lambda t: t.year).mean().round(3)
             yearly.append(dict(market=name, strategy=label, **{str(k): v for k, v in yr.items()}))
     res = pd.DataFrame(rows)
+    pd.DataFrame({f"{k[0]}|{k[1]}": pd.Series(v[0], index=pd.to_datetime(v[1])) for k, v in keep.items()}).to_csv(
+        os.path.join(bo.RESULTS, "search_daily_R.csv"))
     res.to_csv(os.path.join(bo.RESULTS, "search_summary.csv"), index=False)
     pd.DataFrame(yearly).to_csv(os.path.join(bo.RESULTS, "search_yearly.csv"), index=False)
     pd.set_option("display.width", 250)
@@ -204,11 +206,23 @@ def main():
         cut = dk[int(len(dk) * 0.7)]
         oosR = Rk[dk >= cut]
         out = {"strategy": best}
+        out["daily_R_std"] = round(float(np.std(Rk)), 3)
+        out["R_q005_q98"] = [round(float(np.quantile(Rk, 0.005)), 2), round(float(np.quantile(Rk, 0.98)), 2)]
+        print(name, best, "每日 R 標準差", out["daily_R_std"], "0.5% 與 98% 分位", out["R_q005_q98"])
+        scan_rows = []
         for lbl, data in [("all", Rk), ("oos", oosR)]:
-            for rc, rx in [(150, 150), (200, 200), (300, 200)]:
-                pol = ts.Policy(risk_combine=rc, risk_xfa=rx)
-                r = ts.monte_carlo(ts.BootstrapSampler(data, seed=3), n=3000, pol=pol)
-                out[f"{lbl}_risk{rc}_{rx}"] = {k: (None if v is None else round(float(v), 3)) for k, v in r.items()}
+            for rc, rx in itertools.product([300, 500, 750, 1000, 1500], [300, 500, 750]):
+                pol = ts.Policy(risk_combine=rc, risk_xfa=rx, target_R=max(1.0, float(np.quantile(Rk, 0.98))),
+                                tail_R=max(1.0, float(-np.quantile(Rk, 0.005))))
+                r = ts.monte_carlo(ts.BootstrapSampler(data, seed=3), n=2000, pol=pol)
+                r = {k: (None if v is None else round(float(v), 3)) for k, v in r.items()}
+                out[f"{lbl}_risk{rc}_{rx}"] = r
+                scan_rows.append(dict(market=name, strategy=best, sample=lbl, risk_combine=rc, risk_xfa=rx, **r))
+        sr = pd.DataFrame(scan_rows)
+        sr.to_csv(os.path.join(bo.RESULTS, f"search_risk_scan_{name}.csv"), index=False)
+        print(sr[["sample", "risk_combine", "risk_xfa", "combine_pass", "combine_fail", "combine_timeout",
+                  "combine_days_median", "xfa_any_payout", "xfa_blown_before_payout",
+                  "end_to_end_payout_prob_single_try"]].to_string())
         mc[name] = out
         print(name, best, json.dumps({k: (v.get("combine_pass"), v.get("xfa_any_payout"), v.get("end_to_end_payout_prob_single_try"))
                                       if isinstance(v, dict) else v for k, v in out.items()}, ensure_ascii=False))

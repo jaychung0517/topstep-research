@@ -52,6 +52,7 @@ class Policy:
     buffer: float = 100.0            # 離 MLL 保留的安全距離
     shrink_near_target: bool = True  # 接近目標時縮小風險,剛好用一筆贏單過關
     target_R: float = 2.0            # 贏單大約幾 R(用來計算縮小後的風險)
+    tail_R: float = 2.0              # 最壞的一天大約虧幾 R(離 MLL 至少要留這麼多 R)
     max_days_combine: int = 60       # 約 3 個月訂閱
     max_days_xfa: int = 120          # 約 6 個月
     payout_min_balance: float = 2000.0   # 餘額至少多少才申請出金(讓 MLL 先鎖在 0)
@@ -111,7 +112,7 @@ def run_combine(sampler, rules: CombineRules, pol: Policy):
         # 一致性:讓單日最大獲利不超過 55% 上限
         risk = min(risk, (rules.profit_target * rules.consistency - 50) / max(pol.target_R, 1e-9))
         # 最壞情況(tail)也不能碰到 MLL
-        risk = min(risk, room / 2.0)
+        risk = min(risk, room / pol.tail_R)
         if risk < pol.min_risk:
             return dict(result="stuck", days=days, bal=bal)
         r = rs[d]
@@ -140,7 +141,7 @@ def run_xfa(sampler, rules: XFARules, pol: Policy):
     rs = sampler.draw(pol.max_days_xfa)
     for d in range(pol.max_days_xfa):
         room = bal - floor - pol.buffer
-        risk = min(pol.risk_xfa, room / 2.0)
+        risk = min(pol.risk_xfa, room / pol.tail_R)
         if risk < pol.min_risk:
             return dict(result="stuck", days=d, payouts=payouts, first=first_payout_day)
         r = rs[d]
