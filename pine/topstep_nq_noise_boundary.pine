@@ -1,0 +1,125 @@
+//@version=6
+// Topstep 那斯達克「噪音邊界動能」— MNQ 5 分 K
+// 規則與 Python 研究(code/strategy_search.py 的 noise_boundary / noise_boundary_hs)相同:
+//   1. 參考價:上緣用 max(今天 09:30 開盤, 昨天 16:00 收盤),下緣用 min(兩者)。
+//   2. 噪音寬度 σ(k):過去 14 天「同一時間點收盤 / 當天開盤 − 1」的絕對值平均(不含今天)。
+//   3. 上邊界 = 上緣參考價 × (1 + 倍數 × σ),下邊界 = 下緣參考價 × (1 − 倍數 × σ)。
+//   4. 只在每 30 分鐘的 K 棒收盤時判斷(ET 10:00、10:30 … 15:30):
+//        空手時收盤 > 上邊界 → 下一根開盤做多;收盤 < 下邊界 → 做空。
+//        持多時收盤 < 上邊界 → 出場(同一時點若跌破下邊界就反手做空);持空反之。
+//   5. 可選「保護停損」:訊號 K 收盤價 ∓ 停損倍數 × 1R 價距,盤中觸價就出場
+//      (Python 版以實際進場價計算,差距通常只有幾點)。
+//   6. 15:55 ET 那根收盤平倉(Topstep 規定 CT 15:10 前要平倉,這裡更早)。
+//   7. 口數 = 每天風險金額 ÷(今天開盤 × 過去 14 天平均日內波動 × 每點 $2),取整、至少 1 口。
+// 用法:圖表選 MNQ1!(CME_MINI)5 分 K,關閉「延長交易時段」。
+//   警報:建立警報 → 條件選本策略 → 訊息欄填 {{strategy.order.alert_message}}
+// 這是研究與提醒工具,不會替你下單。
+strategy("Topstep NQ Noise Boundary", overlay = true, initial_capital = 50000,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 0.61,
+     slippage = 1, max_bars_back = 2000, process_orders_on_close = false)
+
+tz       = "America/New_York"
+mult     = input.float(1.0, "邊界倍數", step = 0.25)
+useHs    = input.bool(false, "使用保護停損")
+hsR      = input.float(2.0, "保護停損(幾個 R)", step = 0.5)
+riskUsd  = input.float(750, "每天風險金額 USD(考核期建議 750,出金帳戶 500)")
+maxQty   = input.int(30, "口數上限")
+pointVal = input.float(2.0, "每點價值 USD(MNQ = 2)")
+lookback = 14
+NB       = 78   // 09:30–16:00 共 78 根 5 分 K
+
+mins = hour(time, tz) * 60 + minute(time, tz)
+k    = math.floor((mins - 570) / 5)          // 今天第幾根(0 = 09:30 那根)
+inSession = k >= 0 and k < NB and timeframe.period == "5"
+
+var matrix<float> moves = matrix.new<float>(lookback, NB, na)   // 每列一天、每欄一個時間點
+var array<float> dayMoves = array.new<float>(lookback, na)
+var int   row      = -1
+var float dayOpen  = na
+var float prevC    = na
+var float lastC    = na
+var float dmAvg    = na
+var int   qty      = 0
+var float ub       = na
+var float lb       = na
+var float hsPrice  = na
+
+colMean(int col) =>
+    float s = 0.0
+    int n = 0
+    for r = 0 to lookback - 1
+        v = matrix.get(moves, r, col)
+        if not na(v)
+            s += v
+            n += 1
+    n >= 10 ? s / n : na
+
+if inSession and k == 0
+    prevC   := lastC
+    row     := (row + 1) % lookback
+    for c = 0 to NB - 1
+        matrix.set(moves, row, c, na)
+    dayOpen := open
+    dsum = 0.0
+    dn = 0
+    for v in dayMoves
+        if not na(v)
+            dsum += v
+            dn += 1
+    dmAvg := dn >= 10 ? dsum / dn : na
+    qty   := na(dmAvg) ? 0 : math.min(maxQty, math.max(1, math.round(riskUsd / (dayOpen * dmAvg * pointVal))))
+
+sig = inSession and row >= 0 ? colMean(k) : na   // 先算 σ(只用過去的天),再把今天這根寫進去
+if inSession and row >= 0 and not na(dayOpen)
+    matrix.set(moves, row, k, math.abs(close / dayOpen - 1))
+if inSession and k == NB - 1
+    lastC := close
+    if not na(dayOpen)
+        array.set(dayMoves, row, math.abs(close / dayOpen - 1))
+
+ready = inSession and not na(sig) and not na(prevC) and not na(dayOpen) and qty > 0
+ub := ready ? math.max(dayOpen, prevC) * (1 + mult * sig) : na
+lb := ready ? math.min(dayOpen, prevC) * (1 - mult * sig) : na
+isCheck = inSession and (k + 1) % 6 == 0 and k < NB - 1
+
+pos = strategy.position_size
+if ready and isCheck and barstate.isconfirmed
+    exitLong  = pos > 0 and close < ub
+    exitShort = pos < 0 and close > lb
+    flatNext  = pos == 0 or exitLong or exitShort
+    goLong    = flatNext and close > ub
+    goShort   = flatNext and close < lb
+    // 反手時只下 entry(Pine 會自動先平掉反向部位),避免平倉單和進場單疊加
+    if exitLong and not goShort
+        strategy.close("多", comment = "收盤跌回上邊界下", alert_message = "MNQ 多單出場:收盤跌回上邊界下,下一根開盤平倉")
+    if exitShort and not goLong
+        strategy.close("空", comment = "收盤漲回下邊界上", alert_message = "MNQ 空單出場:收盤漲回下邊界上,下一根開盤平倉")
+    if goLong
+        strategy.entry("多", strategy.long, qty = qty, alert_message = "MNQ 做多 " + str.tostring(qty) + " 口(下一根開盤),上邊界 " + str.tostring(ub, "#.00"))
+        hsPrice := useHs ? close - hsR * dayOpen * dmAvg : na
+    else if goShort
+        strategy.entry("空", strategy.short, qty = qty, alert_message = "MNQ 做空 " + str.tostring(qty) + " 口(下一根開盤),下邊界 " + str.tostring(lb, "#.00"))
+        hsPrice := useHs ? close + hsR * dayOpen * dmAvg : na
+
+if useHs and not na(hsPrice)
+    strategy.exit("多保護", from_entry = "多", stop = hsPrice, alert_message = "MNQ 多單保護停損觸發")
+    strategy.exit("空保護", from_entry = "空", stop = hsPrice, alert_message = "MNQ 空單保護停損觸發")
+
+if inSession and k == NB - 1 and barstate.isconfirmed
+    strategy.close_all(comment = "收盤前平倉", alert_message = "MNQ 收盤前平倉")
+if strategy.position_size == 0 and not (ready and isCheck)
+    hsPrice := na
+
+plot(ub, "上邊界", color = color.new(color.green, 0), style = plot.style_linebr)
+plot(lb, "下邊界", color = color.new(color.red, 0), style = plot.style_linebr)
+plotshape(ready and isCheck, "檢查點", shape.circle, location.bottom, color.new(color.gray, 40), size = size.tiny)
+
+var table info = table.new(position.top_right, 2, 3, bgcolor = color.new(color.black, 80))
+if barstate.islast
+    table.cell(info, 0, 0, "今日口數", text_color = color.white)
+    table.cell(info, 1, 0, str.tostring(qty), text_color = color.white)
+    table.cell(info, 0, 1, "上邊界", text_color = color.white)
+    table.cell(info, 1, 1, str.tostring(ub, "#.00"), text_color = color.white)
+    table.cell(info, 0, 2, "下邊界", text_color = color.white)
+    table.cell(info, 1, 2, str.tostring(lb, "#.00"), text_color = color.white)
