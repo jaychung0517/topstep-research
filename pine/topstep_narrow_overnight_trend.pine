@@ -1,0 +1,136 @@
+//@version=6
+// Topstep「盤前窄幅 → 現貨順勢」— MNQ 或 MES 5 分 K
+// 規則與 Python 研究（code/bracket_research.py 的 NB1 + narrow_on_sim.py）相同：
+//   1. 盤前區間 = 前一天 18:00 到今天 09:30（美東）的最高 − 最低。
+//   2. 只在「盤前區間 < 窄幅倍數 × 今天開盤 × 過去 14 天平均現貨日內波動」的日子交易（預設倍數 1.0）。
+//      平均日內波動 = |16:00 收盤 ÷ 09:30 開盤 − 1| 的 14 天平均。
+//   3. 噪音邊界：上邊界 = max(今天開盤, 昨天收盤) × (1 + σ)，下邊界 = min(兩者) × (1 − σ)，
+//      σ = 過去 14 天同一時間點 |收盤 ÷ 開盤 − 1| 的平均。
+//   4. 每 30 分鐘 K 收盤檢查（10:00、10:30 … 15:30）：第一次收盤在上邊界上 → 下一根開盤做多；
+//      在下邊界下 → 做空。一天最多一筆。
+//   5. 停損距離 = 0.4 × 今天開盤 × 平均日內波動；目標 = 2 倍停損（2R）。都沒到就 15:55 收盤平倉。
+//      （Python 以實際進場價計算停損與目標，這裡以訊號 K 收盤價計算，差距通常只有幾點。）
+//   6. 口數 = 風險金額 ÷（停損點數 × 每點價值），無條件捨去，至少 1 口。
+// 用法：圖表選 MNQ1! 或 MES1!，5 分 K，**打開「延長交易時段」**（要看到盤前才算得出盤前區間）。
+//   MES 請把「每點價值」改成 5。同一天兩個商品都出訊號，各用一半風險。
+//   警報：建立警報 → 條件選本策略 → 訊息欄填 {{strategy.order.alert_message}}
+// 這是研究與提醒工具，不會替你下單。尚未在 TradingView 實際編譯過，有錯誤請回報。
+strategy("Topstep Narrow Overnight Trend", overlay = true, initial_capital = 50000,
+     default_qty_type = strategy.fixed, default_qty_value = 1,
+     commission_type = strategy.commission.cash_per_contract, commission_value = 0.61,
+     slippage = 1, max_bars_back = 2000, process_orders_on_close = false)
+
+tz        = "America/New_York"
+narrowK   = input.float(1.0, "窄幅倍數（盤前區間 ÷ 平均日內波幅）", step = 0.1)
+stopK     = input.float(0.4, "停損 = 幾倍平均日內波幅", step = 0.05)
+targetR   = input.float(2.0, "目標（幾個 R）", step = 0.5)
+riskUsd   = input.float(500, "每筆風險金額 USD（兩個商品同一天都有訊號時各填一半）")
+maxQty    = input.int(30, "口數上限")
+pointVal  = input.float(2.0, "每點價值 USD（MNQ = 2，MES = 5）")
+lookback  = 14
+NB        = 78   // 09:30–16:00 共 78 根 5 分 K
+
+mins = hour(time, tz) * 60 + minute(time, tz)
+k    = math.floor((mins - 570) / 5)
+inSession = k >= 0 and k < NB and timeframe.period == "5"
+inPre     = mins >= 1080 or mins < 570      // 18:00 到 09:30 的盤前
+
+var matrix<float> moves = matrix.new<float>(lookback, NB, na)
+var array<float> dayMoves = array.new<float>(lookback, na)
+var int   row      = -1
+var float dayOpen  = na
+var float prevC    = na
+var float lastC    = na
+var float dmAvg    = na
+var float onHi     = na
+var float onLo     = na
+var float onRange  = na
+var bool  narrow   = false
+var bool  tradedToday = false
+var int   qty      = 0
+var float stopPts  = na
+
+colMean(int col) =>
+    float s = 0.0
+    int n = 0
+    for r = 0 to lookback - 1
+        v = matrix.get(moves, r, col)
+        if not na(v)
+            s += v
+            n += 1
+    n >= 10 ? s / n : na
+
+// 盤前高低：18:00 那根開始重算
+if mins == 1080
+    onHi := high
+    onLo := low
+else if inPre and not na(onHi)
+    onHi := math.max(onHi, high)
+    onLo := math.min(onLo, low)
+
+if inSession and k == 0
+    prevC   := lastC
+    row     := (row + 1) % lookback
+    for c = 0 to NB - 1
+        matrix.set(moves, row, c, na)
+    dayOpen := open
+    dsum = 0.0
+    dn = 0
+    for v in dayMoves
+        if not na(v)
+            dsum += v
+            dn += 1
+    dmAvg   := dn >= 10 ? dsum / dn : na
+    onRange := onHi - onLo
+    narrow  := not na(dmAvg) and not na(onRange) and onRange < narrowK * dayOpen * dmAvg
+    stopPts := na(dmAvg) ? na : stopK * dayOpen * dmAvg
+    qty     := na(stopPts) ? 0 : math.min(maxQty, math.max(1, math.floor(riskUsd / (stopPts * pointVal))))
+    tradedToday := false
+
+sig = inSession and row >= 0 ? colMean(k) : na
+if inSession and row >= 0 and not na(dayOpen)
+    matrix.set(moves, row, k, math.abs(close / dayOpen - 1))
+if inSession and k == NB - 1
+    lastC := close
+    if not na(dayOpen)
+        array.set(dayMoves, row, math.abs(close / dayOpen - 1))
+
+ready = inSession and narrow and not na(sig) and not na(prevC) and not na(dayOpen) and qty > 0
+ub = ready ? math.max(dayOpen, prevC) * (1 + sig) : na
+lb = ready ? math.min(dayOpen, prevC) * (1 - sig) : na
+isCheck = inSession and (k + 1) % 6 == 0 and k < NB - 1
+
+if ready and isCheck and barstate.isconfirmed and not tradedToday and strategy.position_size == 0
+    sym = syminfo.ticker
+    if close > ub
+        strategy.entry("多", strategy.long, qty = qty,
+             alert_message = sym + " 做多 " + str.tostring(qty) + " 口（下一根開盤），停損 " + str.tostring(close - stopPts, "#.00") + "，目標 " + str.tostring(close + targetR * stopPts, "#.00"))
+        strategy.exit("多出場", from_entry = "多", stop = close - stopPts, limit = close + targetR * stopPts,
+             alert_message = sym + " 多單停損或目標成交")
+        tradedToday := true
+    else if close < lb
+        strategy.entry("空", strategy.short, qty = qty,
+             alert_message = sym + " 做空 " + str.tostring(qty) + " 口（下一根開盤），停損 " + str.tostring(close + stopPts, "#.00") + "，目標 " + str.tostring(close - targetR * stopPts, "#.00"))
+        strategy.exit("空出場", from_entry = "空", stop = close + stopPts, limit = close - targetR * stopPts,
+             alert_message = sym + " 空單停損或目標成交")
+        tradedToday := true
+
+if inSession and k == NB - 1 and barstate.isconfirmed
+    strategy.close_all(comment = "收盤前平倉", alert_message = syminfo.ticker + " 收盤前平倉")
+
+plot(ub, "上邊界", color = color.new(color.green, 0), style = plot.style_linebr)
+plot(lb, "下邊界", color = color.new(color.red, 0), style = plot.style_linebr)
+bgcolor(inSession and narrow ? color.new(color.blue, 92) : na, title = "窄幅日")
+
+var table info = table.new(position.top_right, 2, 5, bgcolor = color.new(color.black, 80))
+if barstate.islast
+    table.cell(info, 0, 0, "今天是窄幅日", text_color = color.white)
+    table.cell(info, 1, 0, narrow ? "是，可交易" : "否，不交易", text_color = narrow ? color.lime : color.orange)
+    table.cell(info, 0, 1, "盤前區間 / 門檻", text_color = color.white)
+    table.cell(info, 1, 1, str.tostring(onRange, "#.0") + " / " + str.tostring(narrowK * dayOpen * dmAvg, "#.0"), text_color = color.white)
+    table.cell(info, 0, 2, "口數", text_color = color.white)
+    table.cell(info, 1, 2, str.tostring(qty), text_color = color.white)
+    table.cell(info, 0, 3, "停損點數", text_color = color.white)
+    table.cell(info, 1, 3, str.tostring(stopPts, "#.00"), text_color = color.white)
+    table.cell(info, 0, 4, "上 / 下邊界", text_color = color.white)
+    table.cell(info, 1, 4, str.tostring(ub, "#.00") + " / " + str.tostring(lb, "#.00"), text_color = color.white)
