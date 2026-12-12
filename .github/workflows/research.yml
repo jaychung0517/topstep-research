@@ -1,0 +1,75 @@
+name: research
+# 用已下載的那斯達克 100 5 分 K 跑回測與 Topstep 模擬，結果推到 results 分支（資料本身不放進 repo）。
+on:
+  push:
+    branches: [main]
+    paths: ['code/**', '.github/workflows/research.yml']
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: '下載資料那次 run 的 id（只有快取不存在時才用）'
+        default: '48944307310'
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: research
+  cancel-in-progress: true
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - uses: actions/cache@v4
+        id: data
+        with:
+          path: data/NDX_5m.csv
+          key: ndx-m5-merged-v1
+      - uses: actions/download-artifact@v4
+        if: steps.data.outputs.cache-hit != 'true'
+        with:
+          pattern: ndx-*
+          run-id: ${{ inputs.source_run || '48944307310' }}
+          github-token: ${{ github.token }}
+          path: parts
+          merge-multiple: true
+      - name: Merge parts
+        if: steps.data.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p data
+          python -c "import glob,pandas as pd; fs=sorted(glob.glob('parts/**/*.csv',recursive=True)); print(len(fs),'parts'); d=pd.concat([pd.read_csv(f) for f in fs]).drop_duplicates('time').sort_values('time'); d.to_csv('data/NDX_5m.csv',index=False); print(len(d),'bars')"
+      - name: Run research
+        working-directory: code
+        run: |
+          mkdir -p ../results
+          set +e
+          python run_pipeline.py --csv ../data/NDX_5m.csv --symbol MNQ --tag NDX 2>&1 | tee ../results/log_pipeline.txt
+          python backtest_orb.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_orb_scan.txt
+          python backtest_sweep.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_sweep.txt
+          python yahoo_nq.py ../data/NQF_5m.csv 2>&1 | tee ../results/log_nqf.txt
+          python backtest_orb.py --csv ../data/NQF_5m.csv --symbol MNQ --tag NQF60d 2>&1 | tee -a ../results/log_nqf.txt
+          python backtest_sweep.py --csv ../data/NQF_5m.csv --symbol MNQ --tag NQF60d 2>&1 | tee -a ../results/log_nqf.txt
+          if [ -f extra_research.py ]; then python extra_research.py --csv ../data/NDX_5m.csv 2>&1 | tee ../results/log_extra.txt; fi
+          exit 0
+      - name: Push results branch
+        if: always()
+        run: |
+          rm -f results/*.csv.gz
+          find results -size +5M -delete
+          cp -r results /tmp/results
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan results-out
+          git rm -rq --cached .
+          git clean -fdxq -e data
+          cp -r /tmp/results ./results
+          echo "source commit ${GITHUB_SHA}, run ${GITHUB_RUN_ID}" > results/SOURCE.txt
+          git add results
+          git commit -qm "Research results for ${GITHUB_SHA::7}"
+          git push -f origin results-out

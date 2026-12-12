@@ -1,8 +1,6 @@
 name: NQ ORB backtest for Topstep
+# 只在需要重新下載資料時手動執行。日常回測用 research.yml。
 on:
-  push:
-    branches: [main]
-    paths: ['code/**', '.github/workflows/backtest.yml']
   workflow_dispatch:
 
 permissions:
