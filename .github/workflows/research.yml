@@ -46,13 +46,12 @@ jobs:
         run: |
           mkdir -p ../results
           set +e
-          python run_pipeline.py --csv ../data/NDX_5m.csv --symbol MNQ --tag NDX 2>&1 | tee ../results/log_pipeline.txt
-          python backtest_orb.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_orb_scan.txt
-          python backtest_sweep.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_sweep.txt
-          python yahoo_nq.py ../data/NQF_5m.csv 2>&1 | tee ../results/log_nqf.txt
-          python backtest_orb.py --csv ../data/NQF_5m.csv --symbol MNQ --tag NQF60d 2>&1 | tee -a ../results/log_nqf.txt
-          python backtest_sweep.py --csv ../data/NQF_5m.csv --symbol MNQ --tag NQF60d 2>&1 | tee -a ../results/log_nqf.txt
-          if [ -f extra_research.py ]; then python extra_research.py --csv ../data/NDX_5m.csv 2>&1 | tee ../results/log_extra.txt; fi
+          if [ "${RUN_ORB:-0}" = "1" ]; then
+            python run_pipeline.py --csv ../data/NDX_5m.csv --symbol MNQ --tag NDX 2>&1 | tee ../results/log_pipeline.txt
+            python backtest_orb.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_orb_scan.txt
+            python backtest_sweep.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_sweep.txt
+            python extra_research.py --csv ../data/NDX_5m.csv 2>&1 | tee ../results/log_extra.txt
+          fi
           if [ -f strategy_search.py ]; then python strategy_search.py 2>&1 | tee ../results/log_search.txt; fi
           exit 0
       - name: Push results branch
