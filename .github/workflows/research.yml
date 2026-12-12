@@ -41,6 +41,21 @@ jobs:
           path: data/gold_5m.csv
           key: gold-m5-merged-v3-none
           restore-keys: gold-m5-merged-v3-
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/dow_5m.csv
+          key: dow-m5-merged-v3-none
+          restore-keys: dow-m5-merged-v3-
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/rty_5m.csv
+          key: rty-m5-merged-v3-none
+          restore-keys: rty-m5-merged-v3-
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/wti_5m.csv
+          key: wti-m5-merged-v3-none
+          restore-keys: wti-m5-merged-v3-
       - name: Run research
         working-directory: code
         run: |
@@ -52,7 +67,8 @@ jobs:
             python backtest_sweep.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_sweep.txt
             python extra_research.py --csv ../data/NDX_5m.csv 2>&1 | tee ../results/log_extra.txt
           fi
-          if [ -f strategy_search.py ]; then FORCE_MC="NQ|NB m1.0 30min bound;NQ|NB m1.0 30min bound hs1.5;NQ|NB m1.0 30min bound hs2.0;NQ|NB m1.0 30min bound hs2.5" python strategy_search.py 2>&1 | tee ../results/log_search.txt; fi
+          python path_research.py 2>&1 | tee ../results/log_paths.txt
+          if [ "${RUN_SEARCH:-0}" = "1" ]; then python strategy_search.py 2>&1 | tee ../results/log_search.txt; fi
           exit 0
       - name: Push results branch
         if: always()
