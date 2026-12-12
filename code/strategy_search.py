@@ -125,6 +125,70 @@ def noise_boundary(P, m, mult=1.0, every=6, stop="vwap"):
     return out, ntr, worst
 
 
+def noise_boundary_simple(P, m, mult=1.0, entry_end_k=29, stop="ref"):
+    """好執行的版本:只在前段時間找第一次突破(每 30 分鐘看一次),進場後掛一張固定停損單,收盤前平倉。
+    entry_end_k: 最後一次可進場的檢查點(第幾根 5 分 K 收盤),29 = 12:00。
+    stop: ref = 參考價(今天開盤與昨收較靠近另一邊的那個,也就是噪音區的起點);
+          opp = 對面的邊界;half = 進場點與參考價的中間。"""
+    O, C, Op, prevC, sig = P["O"], P["C"], P["Op"], P["prevC"], P["sigma"]
+    H, L = P["H"], P["L"]
+    nd, nb = C.shape
+    slip = m["tick"]
+    out = np.full(nd, np.nan)
+    worst = np.full(nd, np.nan)
+    ntr = np.zeros(nd, dtype=int)
+    checks = [k for k in range(5, nb - 1, 6) if k <= entry_end_k]
+    for d in range(nd):
+        if not np.isfinite(prevC[d]) or not np.all(np.isfinite(sig[d])):
+            continue
+        n = contracts(O[d], P["day_move"][d], m)
+        if n == 0:
+            continue
+        ub = max(O[d], prevC[d]) * (1 + mult * sig[d])
+        lb = min(O[d], prevC[d]) * (1 - mult * sig[d])
+        side, ke = 0, None
+        for k in checks:
+            if C[d, k] > ub[k]:
+                side, ke = 1, k + 1
+                break
+            if C[d, k] < lb[k]:
+                side, ke = -1, k + 1
+                break
+        if not side:
+            out[d], worst[d] = 0.0, 0.0
+            continue
+        entry = Op[d, ke] + side * slip
+        ref = max(O[d], prevC[d]) if side == 1 else min(O[d], prevC[d])
+        if stop == "ref":
+            sl = ref
+        elif stop == "opp":
+            sl = lb[ke - 1] if side == 1 else ub[ke - 1]
+        else:
+            sl = (entry + ref) / 2
+        if (entry - sl) * side <= 4 * m["tick"]:
+            out[d], worst[d] = 0.0, 0.0
+            continue
+        ex, adverse = None, 0.0
+        for j in range(ke, nb):
+            if side == 1:
+                adverse = min(adverse, L[d, j] - entry)
+                if L[d, j] <= sl:
+                    ex = min(Op[d, j], sl) - slip
+                    break
+            else:
+                adverse = min(adverse, entry - H[d, j])
+                if H[d, j] >= sl:
+                    ex = max(Op[d, j], sl) + slip
+                    break
+        if ex is None:
+            ex = C[d, -1] - side * slip
+        pnl = (ex - entry) * side * m["pv"] * n - m["comm"] * n
+        out[d] = pnl / RISK
+        worst[d] = min(pnl, adverse * m["pv"] * n - m["comm"] * n) / RISK
+        ntr[d] = 1
+    return out, ntr, worst
+
+
 def last_half_hour(P, m, confirm=False):
     O, C, Op, prevC = P["O"], P["C"], P["Op"], P["prevC"]
     nd, nb = C.shape
@@ -193,6 +257,10 @@ def main():
         configs = []
         for mult, every, stop in itertools.product([1.0, 1.5], [6, 12], ["vwap", "bound"]):
             configs.append((f"NB m{mult} {every * 5}min {stop}", lambda P, m, a=(mult, every, stop): noise_boundary(P, m, *a)))
+        k_of = lambda hhmm: ((int(hhmm[:2]) * 60 + int(hhmm[3:])) - (int(m["start"][:2]) * 60 + int(m["start"][3:]))) // 5 - 1
+        for mult, ee, stop in itertools.product([1.0], ["11:00", "12:00", "13:00"], ["ref", "opp", "half"]):
+            configs.append((f"NBS m{mult} until{ee} stop-{stop}",
+                            lambda P, m, a=(mult, k_of(ee), stop): noise_boundary_simple(P, m, *a)))
         configs.append(("LH30 all", lambda P, m: last_half_hour(P, m, False)))
         configs.append(("LH30 confirm", lambda P, m: last_half_hour(P, m, True)))
         for label, fn in configs:
