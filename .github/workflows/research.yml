@@ -5,10 +5,9 @@ on:
     branches: [main]
     paths: ['code/**', '.github/workflows/research.yml']
   workflow_dispatch:
-    inputs:
-      source_run:
-        description: '下載資料那次 run 的 id（只有快取不存在時才用）'
-        default: '48944307310'
+  workflow_run:
+    workflows: [download-data]
+    types: [completed]
 permissions:
   contents: write
   actions: read
@@ -26,24 +25,12 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install -r requirements.txt
-      - uses: actions/cache@v4
-        id: data
+      - uses: actions/cache/restore@v4
         with:
           path: data/NDX_5m.csv
-          key: ndx-m5-merged-v1
-      - uses: actions/download-artifact@v4
-        if: steps.data.outputs.cache-hit != 'true'
-        with:
-          pattern: ndx-*
-          run-id: ${{ inputs.source_run || '48944307310' }}
-          github-token: ${{ github.token }}
-          path: parts
-          merge-multiple: true
-      - name: Merge parts
-        if: steps.data.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p data
-          python -c "import glob,pandas as pd; fs=sorted(glob.glob('parts/**/*.csv',recursive=True)); print(len(fs),'parts'); d=pd.concat([pd.read_csv(f) for f in fs]).drop_duplicates('time').sort_values('time'); d.to_csv('data/NDX_5m.csv',index=False); print(len(d),'bars')"
+          key: ndx-m5-merged-v3-none
+          restore-keys: ndx-m5-merged-v3-
+          fail-on-cache-miss: true
       - name: Run research
         working-directory: code
         run: |

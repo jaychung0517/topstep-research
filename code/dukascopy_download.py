@@ -86,7 +86,7 @@ def main():
     m1 = m1[~m1.index.duplicated()]
     m5 = m1.resample("5min", label="left", closed="left").agg(
         dict(open="first", high="max", low="min", close="last")).dropna()
-    m5.insert(0, "time", (m5.index.astype("int64") // 10**9))
+    m5.insert(0, "time", ((m5.index - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta("1s")).astype("int64"))
     m5.to_csv(a.out, index=False)
     print("1 分 K 筆數", len(m1), "5 分 K 筆數", len(m5), m5.index.min(), m5.index.max(),
           "價格範圍", round(m5.close.min(), 1), round(m5.close.max(), 1))

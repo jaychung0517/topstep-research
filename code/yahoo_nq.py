@@ -6,6 +6,6 @@ df = yf.download("NQ=F", period="60d", interval="5m", progress=False, auto_adjus
 if hasattr(df.columns, "levels"):
     df.columns = [c[0] for c in df.columns]
 df = df.rename(columns=str.lower)[["open", "high", "low", "close"]].dropna()
-df.insert(0, "time", df.index.tz_convert("UTC").astype("int64") // 10**9)
+df.insert(0, "time", ((df.index.tz_convert("UTC") - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta("1s")).astype("int64"))
 df.to_csv(out, index=False)
 print("NQ=F 5m", len(df), df.index.min(), df.index.max())

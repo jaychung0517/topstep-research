@@ -60,6 +60,8 @@ def load_csv(path: str) -> pd.DataFrame:
     df.columns = [c.strip().lower() for c in df.columns]
     t = df["time"]
     if np.issubdtype(t.dtype, np.number):
+        if t.max() < 10**9:
+            raise ValueError("time 欄位不是 unix 秒(值太小),資料寫檔時單位錯了,需要重新下載")
         idx = pd.to_datetime(t, unit="s", utc=True)
     else:
         idx = pd.to_datetime(t, utc=True)
@@ -163,6 +165,8 @@ def backtest(df: pd.DataFrame, symbol: str, p: Params) -> pd.DataFrame:
 
 
 def stats(tr: pd.DataFrame, risk_usd: float) -> dict:
+    if tr.empty or "side" not in tr:
+        return {"trades": 0, "note": "沒有任何交易日,檢查資料"}
     t = tr[tr["side"] != 0]
     if t.empty:
         return dict(trades=0)
