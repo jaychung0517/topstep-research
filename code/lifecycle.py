@@ -29,8 +29,9 @@ def boot(R, W, rng):
     return R[idx], W[idx]
 
 
-def lifecycle(R, W, rc=500.0, rx=300.0, keep=0.0, path="standard", scale_k=0.0, combine_cap=1600.0):
+def lifecycle(R, W, rc=500.0, rx=300.0, keep=0.0, path="standard", scale_k=0.0, combine_cap=1600.0, frac=0.0, floor=150.0):
     """R, W: (路徑, 天)。rc 考核每筆風險；rx 資金帳戶每筆風險；keep 出金後至少留在帳戶的餘額；
+    frac > 0 時資金帳戶風險 = 緩衝 × frac，介於 floor 與 rx 之間（緩衝變厚才加碼）。
     scale_k > 0 時資金帳戶風險 = min(rx, (餘額 − MLL)/scale_k)，越接近爆掉越小。"""
     n = R.shape[0]
     phase = np.zeros(n, int)                 # 0 考核、1 資金帳戶
@@ -62,6 +63,8 @@ def lifecycle(R, W, rc=500.0, rx=300.0, keep=0.0, path="standard", scale_k=0.0, 
         risk = np.full(n, rx)
         if scale_k > 0:
             risk = np.minimum(rx, np.maximum(cushion - 50.0, 0.0) / scale_k)
+        if frac > 0:                          # 每筆 = 緩衝 × frac，最少 floor（約 1 口微型），最多 rx
+            risk = np.clip(cushion * frac, floor, rx)
         brk = x & ((bal + w * risk <= mll) | (risk < 25))
         pnl_x = r * risk
         bal_x = bal + pnl_x
