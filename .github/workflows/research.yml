@@ -67,9 +67,12 @@ jobs:
             python backtest_sweep.py --csv ../data/NDX_5m.csv --symbol MNQ --scan --tag NDX 2>&1 | tee ../results/log_sweep.txt
             python extra_research.py --csv ../data/NDX_5m.csv 2>&1 | tee ../results/log_extra.txt
           fi
-          python path_research.py 2>&1 | tee ../results/log_paths.txt
-          python overnight_research.py 2>&1 | tee ../results/log_overnight.txt
-          python verify_futures.py 2>&1 | tee ../results/log_verify.txt
+          if [ "${RUN_PATHS:-0}" = "1" ]; then
+            python path_research.py 2>&1 | tee ../results/log_paths.txt
+            python overnight_research.py 2>&1 | tee ../results/log_overnight.txt
+            python verify_futures.py 2>&1 | tee ../results/log_verify.txt
+          fi
+          python bracket_research.py 2>&1 | tee ../results/log_bracket.txt
           if [ "${RUN_SEARCH:-0}" = "1" ]; then python strategy_search.py 2>&1 | tee ../results/log_search.txt; fi
           exit 0
       - name: Push results branch
