@@ -31,6 +31,8 @@ from path_research import MARKETS as PMARKETS, DATA
 MARKETS = {
     "NQ": dict(PMARKETS["NQ"]),
     "ES": dict(PMARKETS["ES"]),
+    "YM": dict(PMARKETS["YM"]),
+    "RTY": dict(PMARKETS["RTY"]),
     # 黃金倫敦時段（美東 03:00–11:30 = 台灣冬令 16:00–00:30），配合台灣晚上
     "GC_LDN": dict(file="gold_5m.csv", contract="MGC", pv=10.0, tick=0.10, comm=1.92, start="03:00", end="11:30"),
 }
@@ -164,9 +166,11 @@ def run_market(name, m):
         on_range_z=(onh - onl) / (P["O"] * P["day_move"]),
         pd_range_z=(pdh - pdl) / (P["O"] * P["day_move"]),
         open_in_on=(P["O"] - onl) / (onh - onl),
+        dm_px=P["day_move"] * P["O"],          # 1 倍平均日內波幅換成點數；停損點數 = stop_k × 這個
     )
+    save_pv = m["pv"]
     dint = np.array([int(pd.Timestamp(x).strftime("%Y%m%d")) for x in days])
-    save = dict(days=dint, ks=np.array(KS), rs=np.array(RS), **{f"f_{k}": v for k, v in feats.items()})
+    save = dict(days=dint, ks=np.array(KS), rs=np.array(RS), pv=np.array(save_pv), **{f"f_{k}": v for k, v in feats.items()})
     for s in SIGNALS:
         save[f"R_{s}"] = R[s]; save[f"W_{s}"] = WR[s]; save[f"side_{s}"] = side_arr[s]; save[f"bar_{s}"] = ent_bar[s]
     np.savez_compressed(os.path.join(bo.RESULTS, f"bracket_{name}.npz"), **save)
