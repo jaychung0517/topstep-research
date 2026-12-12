@@ -1,0 +1,41 @@
+name: publish-data
+# 把已下載好的 16 段 5 分 K 合併成一個檔，存到 data 分支，之後回測可以直接在雲端跑，不用再耗 Actions 分鐘。
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: '下載資料那次 run 的 id'
+        default: '48944307310'
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ndx-*
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: parts
+          merge-multiple: true
+      - name: Merge and commit to data branch
+        run: |
+          python3 - <<'PY'
+          import glob, pandas as pd
+          fs = sorted(glob.glob('parts/**/*.csv', recursive=True))
+          print(len(fs), 'files')
+          df = pd.concat([pd.read_csv(f) for f in fs]).drop_duplicates('time').sort_values('time')
+          df.to_csv('NDX_5m.csv.gz', index=False, compression='gzip')
+          print(len(df), 'rows', df.time.min(), df.time.max())
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan data
+          git rm -rq --cached . && rm -rf code docs pine .github README.md requirements.txt
+          git add NDX_5m.csv.gz
+          git commit -qm "Dukascopy USATECHIDXUSD 5m bars 2019-01 to 2026-12"
+          git push -f origin data
